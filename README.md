@@ -145,3 +145,43 @@ ln -sfn /path/to/helix/runtime/queries/markdown.inline \
 ```
 
 That changes a tracked file, so don't commit it.
+
+### Grammars
+
+`languages.toml` limits Helix to five tree-sitter grammars with
+`use-grammars = { only = ["markdown", "markdown_inline", "python", "cpp", "rust"] }`.
+Fetch and build only those (needs `git` and a C/C++ compiler):
+
+```sh
+hx --grammar fetch   # clones the five grammar sources
+hx --grammar build   # compiles them to ~/.config/helix/runtime/grammars/*.so
+```
+
+Run these with the fork's `hx`. Stock Helix can't parse `languages.toml`, so
+it ignores `use-grammars` and fetches every grammar.
+
+### Themes
+
+`config.toml` uses `andromeda`, with the GitHub themes as alternatives. To
+download them into `themes/` from upstream Helix:
+
+```sh
+cd ~/.config/helix/themes
+for t in andromeda github_dark github_dark_dimmed github_dark_high_contrast \
+         github_dark_colorblind github_dark_tritanopia github_light_colorblind \
+         github_light_high_contrast github_light_tritanopia; do
+  curl -fsSL -o "$t.toml" \
+    "https://raw.githubusercontent.com/helix-editor/helix/master/runtime/themes/$t.toml"
+done
+```
+
+`github_light` isn't in the list because `themes/github_light.toml` is the
+override described above. It inherits stock `github_light` from the runtime.
+If the runtime doesn't have that file, put the stock one in
+`runtime/themes/`:
+
+```sh
+mkdir -p ~/.config/helix/runtime/themes
+curl -fsSL -o ~/.config/helix/runtime/themes/github_light.toml \
+  https://raw.githubusercontent.com/helix-editor/helix/master/runtime/themes/github_light.toml
+```
