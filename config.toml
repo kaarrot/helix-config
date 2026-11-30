@@ -22,6 +22,12 @@ completion-trigger-len = 3
 #completion-auto-select=true
 
 
+# This terminal is the ChromeOS Terminal app (hterm over vsh), not an X11 or
+# Wayland client, so neither wl-copy (hangs) nor xclip (lands in a headless
+# Xwayland the host can't see) reaches the real clipboard. OSC 52 makes the
+# terminal itself do the copy, which is the only path to the host here.
+#clipboard-provider = "termcode"
+
 completion-mouse-append-whitespace = true
 
 
