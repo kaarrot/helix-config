@@ -7149,6 +7149,73 @@ def run_tests(verbose=False):
             self.assertEqual(in_doc, in_config,
                              "docs/keys.md is out of sync with config.toml")
 
+        def test_earlier_checks_expand_tilde_buffer_names(self):
+            import tomllib
+            here = Path(TD).parent
+            config = here.parent / "config.toml"
+            if not config.exists():
+                self.skipTest("no config.toml next to bin/")
+            with open(config, "rb") as f:
+                normal = tomllib.load(f)["keys"]["normal"]
+
+            with tempfile.TemporaryDirectory() as tmp:
+                fake_home = Path(tmp) / "home"
+                work = Path(tmp) / "work"
+                work.mkdir()
+                summary = fake_home / ".cache" / "tl" / "summary.txt"
+                agenda = fake_home / ".cache" / "td" / "agenda.md"
+                note = fake_home / "tasks" / "my 'task' file.md"
+                for p in (summary, agenda, note):
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text("", encoding="utf-8")
+
+                env = {**os.environ, "HOME": str(fake_home)}
+
+                def run_earlier(binding, buf_name, cwd=work):
+                    entry = next(
+                        c for c in binding
+                        if isinstance(c, str) and c.startswith(":earlier %sh{")
+                    )
+                    self.assertTrue(entry.endswith("}"))
+                    script = entry.removeprefix(":earlier %sh{").removesuffix("}")
+                    script = script.replace("%{buffer_name}", buf_name)
+                    res = subprocess.run(
+                        ["bash", "-c", script],
+                        cwd=cwd,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=True,
+                    )
+                    return res.stdout.strip()
+
+                for key in ("+", "-"):
+                    binding = normal[key]
+                    for buf, cwd in (
+                        ("~/.cache/tl/summary.txt", work),
+                        ("~/.cache/td/agenda.md", work),
+                        (str(summary), work),
+                        (str(agenda), work),
+                        (".cache/tl/summary.txt", fake_home),
+                    ):
+                        self.assertEqual(run_earlier(binding, buf, cwd=cwd), "1", (key, buf, cwd))
+                    for buf in ("~/tasks/my 'task' file.md", "/tmp/~summary.txt"):
+                        self.assertEqual(run_earlier(binding, buf), "0", (key, buf))
+
+                agenda_bindings = [("space , x", normal["space"][","]["x"])]
+                for sub, binding in normal["space"][","][","].items():
+                    agenda_bindings.append((f"space , , {sub}", binding))
+
+                for label, binding in agenda_bindings:
+                    for buf, cwd in (
+                        ("~/.cache/td/agenda.md", work),
+                        (str(agenda), work),
+                        (".cache/td/agenda.md", fake_home),
+                    ):
+                        self.assertEqual(run_earlier(binding, buf, cwd=cwd), "1", (label, buf, cwd))
+                    for buf in ("~/.cache/tl/summary.txt", "~/tasks/my 'task' file.md"):
+                        self.assertEqual(run_earlier(binding, buf), "0", (label, buf))
+
     loader = unittest.defaultTestLoader
     suite = unittest.TestSuite(loader.loadTestsFromTestCase(c)
                                for c in (Parse, List, TagUpgrade, Tick, New, Stamp, Next,
