@@ -331,6 +331,7 @@ Bullet = namedtuple("Bullet", "path line raw indent state text hash")
 # bullet's text, or a task file's heading; label: what the reminder says (see
 # scan_schedules).
 Scheduled = namedtuple("Scheduled", "path line due title hash raw col label")
+Upcoming = namedtuple("Upcoming", "due text repeater path line")
 
 
 def now():
@@ -722,6 +723,85 @@ def scan_schedules(lookup=None):
                                      schedule_hash(str(f), iso, text),
                                      raw, ts.start(), label))
     return out
+
+
+def _upcoming_label(s, is_inbox):
+    """Display label for an upcoming scheduled item on a week summary view."""
+    b = parse_bullet(s.path, s.line, s.raw)
+    if is_inbox:
+        text = _without_stamps(b.text) if b else _without_stamps(s.label)
+        return text or s.path.stem
+    raw_text = (b.text if b
+                else re.sub(r"^\s*(?:[-*+]|#+)\s+(?:\[[ xXyYaAwW!]\]\s+)?", "", s.raw))
+    words = _without_stamps(raw_text)
+    clean_title = _without_stamps(s.title) or s.path.stem
+    if not words:
+        return clean_title
+    if file_slug(words).lower() == s.path.stem.lower():
+        return words
+    return f"{words} [{s.path.stem}]"
+
+
+def _upcoming_occurrences(s, rep, range_start, end_date, today):
+    """Return datetimes for schedule candidate s occurring in [range_start, end_date]."""
+    if rep is None:
+        return [s.due] if range_start <= s.due.date() <= end_date else []
+    n, unit = int(rep.group(2)), rep.group(3)
+    if unit == "h":
+        if range_start <= s.due.date() <= end_date:
+            return [s.due]
+        if s.due.date() < today and range_start <= today <= end_date:
+            day_start = datetime.combine(today, datetime.min.time())
+            past, future = _repeat_around(s.due, n, "h", day_start)
+            occ = past if (past and past.date() == today) else future
+            return [occ] if occ.date() == today else []
+        return []
+    if s.due.date() > end_date:
+        return []
+    if s.due.date() >= range_start:
+        k = 0
+    elif unit in ("m", "y"):
+        months = (range_start.year - s.due.year) * 12 + range_start.month - s.due.month
+        step_m = n * 12 if unit == "y" else n
+        k = max(0, months // step_m)
+        while _add_period(s.due, k * n, unit).date() < range_start:
+            k += 1
+        while k > 0 and _add_period(s.due, (k - 1) * n, unit).date() >= range_start:
+            k -= 1
+    else:
+        step_days = n * (7 if unit == "w" else 1)
+        diff_days = (range_start - s.due.date()).days
+        k = (diff_days + step_days - 1) // step_days
+    occs = []
+    while True:
+        occ = _add_period(s.due, k * n, unit)
+        if occ.date() > end_date:
+            break
+        if occ.date() >= range_start:
+            occs.append(occ)
+        k += 1
+    return occs
+
+
+def upcoming_in_range(start_date, end_date, today=None):
+    """Scheduled and repeating items occurring on dates in [max(start_date, today), end_date]."""
+    today = today or now().date()
+    range_start = max(start_date, today)
+    if range_start > end_date:
+        return []
+    inbox = td_file()
+    items = []
+    for s in scan_schedules():
+        found = _repeat_stamp(s.raw)
+        rep = found[1] if (found and found[0].start() == s.col) else None
+        rep_token = f"{rep.group(1)}{int(rep.group(2))}{rep.group(3)}" if rep else ""
+        occs = _upcoming_occurrences(s, rep, range_start, end_date, today)
+        if occs:
+            label = _upcoming_label(s, _same_file(s.path, inbox))
+            for occ in occs:
+                items.append(Upcoming(occ, label, rep_token, s.path, s.line))
+    items.sort(key=lambda u: (u.due, u.text.lower(), str(u.path), u.line))
+    return items
 
 
 # ---------------------------------------------------------------- sidecars
@@ -6349,6 +6429,34 @@ def run_tests(verbose=False):
                 jump_row(lambda l: l.startswith("2026-10-08")),
                 f"{view}:{next(i for i, l in enumerate(lines, 1) if l.startswith('2026-10-08'))}",
             )
+
+        def test_plus_steps_into_future_scheduled_and_jumps(self):
+            # NOW is Saturday 2026-10-10; stepping +1 moves to week 2026-10-12 Mon to 2026-10-18 Sun.
+            todo = self.put_inbox(
+                "- [ ] weekly review [2026-10-05 Mon 09:00 ++1w]\n"
+                "- [ ] stretch [2026-10-10 Sat 08:00 ++1d]\n"
+            )
+            dom = self.put_dedicated(
+                "dom.md",
+                "# [ ] Home\n"
+                "- [ ] fugi [2026-10-14 Wed 14:00]\n",
+            )
+            view = Path(self.td_tl("summary", "--week", "--view"))
+            out = self.td("shift", "+1", "--col", "1", "--from", str(view), stdin="Time summary\n")
+            self.assertEqual(out, "Time summary \n")
+
+            lines = view.read_text().splitlines()
+            self.assertTrue(lines[0].startswith("Time summary, week 2026-10-12 "))
+
+            def jump_row(pred):
+                lineno, line = next((i, l) for i, l in enumerate(lines, 1) if pred(l))
+                return self.td("jump", "--from", f"{view}:{lineno}", stdin=line + "\n").strip()
+
+            self.assertEqual(jump_row(lambda l: "weekly review" in l), f"{todo}:1")
+            self.assertEqual(jump_row(lambda l: "fugi [dom]" in l), f"{dom}:2")
+            self.assertEqual(jump_row(lambda l: l == "2026-10-12 Mon"), f"{todo}:2")
+            self.assertEqual(jump_row(lambda l: l == "Scheduled:"),
+                             f"{view}:{next(i for i, l in enumerate(lines, 1) if l == 'Scheduled:')}")
 
     class Rename(Case):
         """td rename, as space , N runs it: the row's line in the agenda, then the new name."""
