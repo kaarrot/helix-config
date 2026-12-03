@@ -7,6 +7,7 @@
 //
 //   TdAlarm set SHIM EPOCH_MS   arm (replaces the previous alarm)
 //   TdAlarm cancel SHIM         disarm
+//   TdAlarm check               probe Android Binder signatures without side effects
 //
 // The alarm is the quiet kind (setExactAndAllowWhileIdle: no status-bar
 // icon). 15 s before it, a second alarm makes Termux take its wake lock, so
@@ -43,9 +44,12 @@ public class TdAlarm {
                 cancel(args[1]);
             } else if (args.length == 3 && args[0].equals("set")) {
                 set(args[1], Long.parseLong(args[2]));
+            } else if (args.length == 1 && args[0].equals("check")) {
+                check();
             } else {
                 System.err.println("usage: TdAlarm set SHIM EPOCH_MS\n"
-                        + "       TdAlarm cancel SHIM");
+                        + "       TdAlarm cancel SHIM\n"
+                        + "       TdAlarm check");
                 System.exit(2);
             }
         } catch (InvocationTargetException e) {
@@ -76,6 +80,13 @@ public class TdAlarm {
                 call(alarms(), "remove", op, null);
             }
         }
+    }
+
+    static void check() throws Exception {
+        sender(0, tickIntent("/td-check", false), NO_CREATE);
+        Object alarm = alarms();
+        find(alarm, "set", 11);
+        find(alarm, "remove", 2);
     }
 
     // What AlarmManager.setExactAndAllowWhileIdle() sends.
@@ -129,17 +140,22 @@ public class TdAlarm {
                 .getMethod("asInterface", IBinder.class).invoke(null, b);
     }
 
+    static Method find(Object target, String name, int arity)
+            throws NoSuchMethodException {
+        for (Method m : target.getClass().getMethods()) {
+            if (m.getName().equals(name)
+                    && m.getParameterTypes().length == arity) {
+                m.setAccessible(true);
+                return m;
+            }
+        }
+        throw new NoSuchMethodException(name + " with " + arity
+                + " arguments");
+    }
+
     // Calls a hidden binder method by name and argument count.
     static Object call(Object target, String name, Object... args)
             throws Exception {
-        for (Method m : target.getClass().getMethods()) {
-            if (m.getName().equals(name)
-                    && m.getParameterTypes().length == args.length) {
-                m.setAccessible(true);
-                return m.invoke(target, args);
-            }
-        }
-        throw new NoSuchMethodException(name + " with " + args.length
-                + " arguments");
+        return find(target, name, args.length).invoke(target, args);
     }
 }

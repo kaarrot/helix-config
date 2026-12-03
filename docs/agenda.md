@@ -255,8 +255,10 @@ The tick then releases it with `termux-wake-unlock`, which also releases a
 wake lock you took yourself.
 
 Helix's `td-save` language server runs a tick after a successful write to
-the inbox or a Markdown task file. It also refreshes the latest agenda
-view using its current sort and filters. Save after editing a reminder by
+the inbox or a Markdown task file, and reports arming failures in Helix via
+an LSP warning. It also refreshes the latest agenda
+view using its current sort and filters (`agenda.md` displays `# ALARM ERROR`
+whenever the last arm failed, until an arm succeeds). Save after editing a reminder by
 hand or with `space , s`, `+`, or `-`.
 
 The agenda keys and `td` commands that write tasks directly also queue a
@@ -515,11 +517,11 @@ Under `~/.cache/td/`. The task files are the source of truth; these only
 remember what `td` has seen. Reminders are keyed by (file, time, line text
 without its checkbox, link, marker, stamps, repeater, or `#tag` tokens), tasks by (file, text without its link, marker, stamps, repeater, or `#tag` tokens).
 
-None of the shared caches grow for ever (per-PID `move-*` files from editor sessions are not pruned automatically). The first tick of each day drops the
-`scheduled` and `stamped-now` rows more than 7 days past, and the `fired`
-ones too once their reminder has left the open tasks (its date moved, or
-the task is done or deleted); until then the agenda can list it under
-RESCHEDULE.
+None of the shared caches grow for ever. The first tick of each day drops the
+`scheduled` and `stamped-now` rows more than 7 days past, `fired`
+rows once their reminder has left the open tasks (its date moved, or
+the task is done or deleted; until then the agenda can list it under
+RESCHEDULE), and per-PID `move-*` files more than 7 days old whose Helix process has exited.
 A tick has run after those times, so they can't fire again, even if the
 reminder is still in a file. `alarm.log` only gets arming failures, so its
 lines are kept a year. Building the agenda keeps one `added` and one
@@ -545,6 +547,7 @@ each time.
 | `move.lock` | `flock` lock held during `P` / `Enter` moves |
 | `td-alarm.jar` | the alarm helper `td install` builds from `bin/TdAlarm.java` |
 | `alarm.log` | failures to arm the alarm: `when  could not arm TIME: why` |
+| `alarm-error` | most recent alarm arming error (shown under `# ALARM ERROR` in `agenda.md`, cleared on the next successful arm) |
 | `tick.lock` | held while a tick runs |
 
 ## Environment

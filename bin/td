@@ -317,6 +317,7 @@ TICK_LOCK = CACHE / "tick.lock"
 ALARM_SRC = Path(__file__).resolve().parent / "TdAlarm.java"
 ALARM_JAR = CACHE / "td-alarm.jar"
 ALARM_LOG = CACHE / "alarm.log"
+ALARM_ERR = CACHE / "alarm-error"
 # Reminders use Termux:API notifications and Android alarms, so they only
 # run on Termux (Termux's Python lives under com.termux). TD_TERMUX
 # overrides the check.
@@ -916,6 +917,25 @@ KEEP_DAYS = 7
 LOG_KEEP_DAYS = 365
 
 
+def _prune_move_caches(t):
+    """Remove per-editor move cache files older than KEEP_DAYS whose Helix process has exited."""
+    if not CACHE.is_dir():
+        return
+    cutoff = t - timedelta(days=KEEP_DAYS)
+    for path in CACHE.glob("move-*-[0-9]*"):
+        pid_s = path.name.rsplit("-", 1)[-1]
+        if not pid_s.isdecimal() or int(pid_s) <= 0:
+            continue
+        try:
+            if datetime.fromtimestamp(path.stat().st_mtime) >= cutoff:
+                continue
+            os.kill(int(pid_s), 0)
+        except ProcessLookupError:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def prune_reminders(t, live=()):
     """Drop `scheduled` and `stamped-now` rows due over KEEP_DAYS before t,
     `fired` rows too unless their reminder is still in an open task (live:
@@ -937,6 +957,7 @@ def prune_reminders(t, live=()):
             len(line.split("\t")) > col and line.split("\t")[col] < cutoff))
     log_cutoff = (t - timedelta(days=LOG_KEEP_DAYS)).isoformat(timespec="minutes")
     _drop_lines(ALARM_LOG, lambda line: line[:16] < log_cutoff)
+    _prune_move_caches(t)
 
 
 def compact_task_rows(live):
@@ -1219,6 +1240,13 @@ def _run_alarm(*args):
     return None
 
 
+def _read_alarm_error():
+    try:
+        return ALARM_ERR.read_text(encoding="utf-8", errors="surrogateescape").strip()
+    except OSError:
+        return ""
+
+
 def arm(at):
     """Point the one reminder alarm at datetime `at`, or cancel it (None).
     -> error text, or None."""
@@ -1232,6 +1260,16 @@ def arm(at):
         err = _run_alarm("cancel", str(TICK_SHIM))
     if err:
         _log_alarm(f"could not arm {when or 'nothing'}: {err}")
+        try:
+            CACHE.mkdir(parents=True, exist_ok=True)
+            ALARM_ERR.write_text(f"{err}\n", encoding="utf-8", errors="surrogateescape")
+        except OSError:
+            pass
+    else:
+        try:
+            ALARM_ERR.unlink(missing_ok=True)
+        except OSError:
+            pass
     return err
 
 
@@ -1790,6 +1828,9 @@ def build_list(args):
         return [row(b)] + [_subtask_row(*s) for s in subs]
 
     out = [LEGEND, ""]
+    alarm_err = _read_alarm_error()
+    if alarm_err:
+        out.extend(["# ALARM ERROR", "", f"- {alarm_err} (see ~/.cache/td/alarm.log)", ""])
     if by_tag:
         state_rank = {STATE_FROM_NAME[name]: idx for idx, name in enumerate(GROUPS)}
         groups_by_tag = {}
@@ -1906,11 +1947,13 @@ def refresh_list():
 
 def _after_save(path):
     if not (_same_file(path, td_file()) or (path.suffix == ".md" and _in_task_folder(path))):
-        return
-    if TERMUX:
-        cmd_tick()
+        return None
+    alarm_err = None
+    if TERMUX and cmd_tick() != 0:
+        alarm_err = _read_alarm_error() or "could not arm the alarm"
     if LIST_PATH.is_file():
         _render_agenda()
+    return alarm_err
 
 
 def _lsp_messages():
@@ -1955,11 +1998,15 @@ def cmd_save_server(editor):
                     show_request += 1
                     _lsp_send(id=f"open-{show_request}", method="window/showDocument",
                               params={"uri": target.as_uri(), "takeFocus": True})
+                alarm_err = None
                 with redirect_stdout(sys.stderr):
                     try:
-                        _after_save(path)
+                        alarm_err = _after_save(path)
                     except OSError as e:
                         print(f"td: {e}", file=sys.stderr)
+                if alarm_err:
+                    _lsp_send(method="window/showMessage",
+                              params={"type": 2, "message": f"td: could not arm alarm: {alarm_err}"})
         elif method == "exit":
             break
         elif method and "id" in message:
@@ -4679,6 +4726,32 @@ def run_tests(verbose=False):
             self.assertIn("- old 2026-10-01 12:00",
                           self.td("list", now_="2026-10-09 10:00"))
 
+        def test_prunes_dead_pid_move_caches(self):
+            self.cache.mkdir(parents=True, exist_ok=True)
+            dead_pid = 99999999
+            while True:
+                try:
+                    os.kill(dead_pid, 0)
+                except ProcessLookupError:
+                    break
+                except OSError:
+                    pass
+                dead_pid += 1
+            old_live = self.cache / f"move-history-deadbeef-{os.getpid()}"
+            old_dead = self.cache / f"move-history-deadbeef-{dead_pid}"
+            fresh_dead = self.cache / f"move-position-{dead_pid}"
+            lock = self.cache / "move.lock"
+            for f in (old_live, old_dead, fresh_dead, lock):
+                f.write_text("x")
+            self.touch(old_live, "2026-10-01 09:00")
+            self.touch(old_dead, "2026-10-01 09:00")
+            self.touch(fresh_dead, "2026-10-08 09:00")
+            self.td("tick", now_="2026-10-09 09:00")
+            self.assertFalse(old_dead.exists())
+            self.assertTrue(old_live.exists())
+            self.assertTrue(fresh_dead.exists())
+            self.assertTrue(lock.exists())
+
         def test_active_dedicated_file_fires(self):
             self.put_dedicated("renew-passport.md",
                                "# [A] renew passport\n\n2026-10-10 12:00\n")
@@ -5529,6 +5602,23 @@ def run_tests(verbose=False):
             self.put_inbox(original)
             self.assertIn("changed during the move", self.notify_save(source, original))
             self.assertEqual(dest.read_text(), edited)
+
+        def test_save_surfaces_alarm_arming_error_in_lsp_and_agenda(self):
+            text = "- [ ] next 2026-10-10 12:00\n"
+            self.put_inbox(text)
+            self.td("list")
+            payload = json.dumps({"method": "textDocument/didSave", "params": {
+                "textDocument": {"uri": self.inbox.as_uri()}, "text": text,
+            }})
+            out = self.td("save-server", "123",
+                          stdin=f"Content-Length: {len(payload)}\r\n\r\n{payload}",
+                          TD_DRY_RUN=None)
+            self.assertIn("window/showMessage", out)
+            self.assertIn("could not arm alarm", out)
+            agenda = self.read_cache("agenda.md")
+            self.assertTrue(agenda.startswith(LEGEND))
+            self.assertIn("# ALARM ERROR", agenda)
+            self.assertIn("td-alarm.jar missing", agenda)
 
     class Marker(Case):
         def test_bullet_with_dedicated_file_gets_marker(self):
@@ -6821,6 +6911,44 @@ def run_tests(verbose=False):
                         self.assertIn(f"{failing_tool} failed:", build_alarm())
                     self.assertEqual(jar.read_bytes(), b"working helper")
                     self.assertEqual(jar.stat().st_mode & 0o777, 0o400)
+
+        def test_alarm_error_banner_clears_when_arm_succeeds(self):
+            self.cache.mkdir(parents=True)
+            jar = self.cache / "td-alarm.jar"
+            jar.write_bytes(b"helper")
+            jar.chmod(0o400)
+            err_file = self.cache / "alarm-error"
+            self.put_inbox("- [ ] call jon\n")
+            with mock.patch.dict(globals(), CACHE=self.cache, ALARM_JAR=jar,
+                                 ALARM_ERR=err_file, ALARM_LOG=self.cache / "alarm.log"), \
+                    mock.patch.dict(os.environ, {"TD_DRY_RUN": "0"}), \
+                    mock.patch.object(subprocess, "run",
+                                      return_value=sp.CompletedProcess(["app_process"], 1, "", "boom")):
+                self.assertEqual(arm(datetime(2026, 10, 10, 12, 0)), "boom")
+                self.assertEqual(err_file.read_text(), "boom\n")
+            agenda = self.td("list")
+            self.assertTrue(agenda.startswith(LEGEND))
+            self.assertIn("# ALARM ERROR", agenda)
+            self.assertIn("boom", agenda)
+            with mock.patch.dict(globals(), CACHE=self.cache, ALARM_JAR=jar,
+                                 ALARM_ERR=err_file, ALARM_LOG=self.cache / "alarm.log"), \
+                    mock.patch.dict(os.environ, {"TD_DRY_RUN": "0"}), \
+                    mock.patch.object(subprocess, "run",
+                                      return_value=sp.CompletedProcess(["app_process"], 0, "", "")):
+                self.assertIsNone(arm(None))
+                self.assertFalse(err_file.exists())
+            agenda = self.td("list")
+            self.assertNotIn("# ALARM ERROR", agenda)
+
+        def test_live_alarm_helper_abi_check(self):
+            if not (TERMUX and shutil.which("ecj") and shutil.which("dx")
+                    and Path("/system/bin/app_process").is_file()):
+                self.skipTest("Termux ecj/dx/app_process required")
+            self.cache.mkdir(parents=True)
+            jar = self.cache / "td-alarm.jar"
+            with mock.patch.dict(globals(), CACHE=self.cache, ALARM_JAR=jar):
+                self.assertIsNone(build_alarm())
+                self.assertIsNone(_run_alarm("check"))
 
     class Fire(Case):
         def tap_tools(self):
