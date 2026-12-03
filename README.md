@@ -13,7 +13,7 @@ documented in [docs/agent-sessions.md](docs/agent-sessions.md).
 
 - **My Helix fork** (`main-kuba`, built from `~/SRC/helix`), as `~/bin/hx`
   with its runtime next to it (see the symlink below). Stock Helix rejects
-  `config.toml`: `space , a` / `A` call `fold_all`, which only the fork has.
+  `config.toml`: `space , a` / `A` / `g` / `G` call `fold_all` and `editor` sets `review-agent`, both of which only the fork has.
   The fork also does the agenda folding (`runtime/queries/td/folds.scm`) and
   the `-bold` in `themes/github_light.toml` that keeps dates in bold tasks
   plain.

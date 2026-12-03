@@ -165,8 +165,8 @@ other date and time is `td`'s. Both scripts use the same pattern (`tl`'s
 The reminder scanner skips Markdown code fences. `tl` still counts the
 time entries inside fenced sections in `day.md`.
 
-`tl` doesn't read todo.md at all, but `td` applies the rule there too: a
-bullet that starts `- [ ] 2026-10-12 09:00 - …` doesn't fire. Put the stamp
+`tl` reads time entries in `todo.md` while ignoring todo bullets (`- [S] `), and `td` applies the dash rule there too: a
+bullet that starts `- [ ] 2026-10-12 09:00 - …` is neither a time entry nor a reminder. Put the stamp
 after the text.
 
 ## Reminders
@@ -213,8 +213,8 @@ tick, that is, it was added since then (the previous tick's time is in
 Each reminder (its file, time and line text) fires once
 (`~/.cache/td/fired`). Editing the time makes it a new reminder. Two
 reminders at the same minute both fire, even in one file. A state change
-(`[ ]` → `[Y]`) or a repeater bump keeps the text, so a reminder that has
-fired doesn't fire again. A notification that fails isn't counted as
+(`[ ]` → `[Y]`) or `#tag` edit keeps the reminder's key, so a reminder that has
+fired doesn't fire again; a repeater bump moves the stamp to the next cycle, which fires when due. A notification that fails isn't counted as
 fired: it is retried a minute later. A reminder that fired stays on the
 agenda, under RESCHEDULE, until you move its date or finish the task,
 unless its line has a `++`/`.+` repeater: that one reminds you again at
@@ -286,8 +286,9 @@ Each tick:
    now when a notification failed, or cancels it when nothing is left. A
    failure to arm goes to `alarm.log`, and `td tick` in a shell prints it.
 
-The notification is titled `TODO`. Its text is the bullet's text, or the
-task file's first heading (its name if it has none). It plays the
+The notification is titled `TODO`. For an inbox bullet its text is the bullet's
+text; in a task file it is `<line words> [<file stem>]`, falling back to the
+file's first heading (or stem) when the line has only a stamp. It plays the
 notification sound, and tapping it opens the original file at the
 reminder's current line with `~/bin/hx` in a new foreground Termux session.
 The tap action calls `td open-reminder` with the original path, line number,
@@ -341,13 +342,14 @@ test a fresh one with `td fire ~/tasks/todo.md`.
   repeater isn't listed: it reminds you again at its next time. A
   row is the reminder's line (`trip: book taxi 2026-10-20 10:00` for one in a task file), oldest
   first, ending in `path:line:col` with the column on the date's day. So
-  `space , p` puts the cursor there, for `+`/`-` to move the date (or
-  `space , s` to set it to today); if the file changed since the agenda
+  `space , p` puts the cursor there, for `+`/`-` to move the date (or move off the
+  stamp first before pressing `space , s` to set it to today, since `space , s`
+  on a stamp only fixes its weekday); if the file changed since the agenda
   was built, it finds the line again. A row goes once its date is in the
   future again or its task is done. The task keeps its row in its group
   too, and that row takes `space , x` and the status keys: RESCHEDULE rows
-  have no checkbox, so those keys pass them by. Only `space , a` and
-  `space , A` show RESCHEDULE.
+  have no checkbox, so those keys pass them by. `space , a`,
+  `space , A`, and the tag-filtered view (`space , p` on a `- #tag (N)` header) show RESCHEDULE.
 - Bullet rows are todo.md's open bullets, ` (*)` when the task has its own
   file. They carry no path: `space , p` finds the row's line in todo.md
   (same state and text). If todo.md changed since the agenda was built and
@@ -373,7 +375,7 @@ test a fresh one with `td fire ~/tasks/todo.md`.
   `fold_all`. Both need an hx that folds (helix main-kuba). Another hx
   ignores the query but refuses the whole config over `fold_all` ("Bad
   config: … No command named 'fold_all'", then Helix's default config):
-  take `"fold_all"` out of `a` and `A` there, and the agenda works
+  take `"fold_all"` out of `a`, `A`, `g`, and `G` there, and the agenda works
   unfolded.
 - File-task rows (listed under their status) and orphan rows (files with
   no bullet and no status) end in ` (*)` too, with no path: `space , p`
@@ -422,7 +424,7 @@ adds a new task at the top of todo.md, `space , Q` at the end. For anything else
 
 A repeater after the stamp, `++Nu` or `.+Nu` (N ≥ 1, u = `h`|`d`|`w`|`m`|`y`),
 makes a bullet repeat. Marking it done (`space , x`) moves the date instead
-and keeps it `[ ]`; the rest of the line is kept.
+and resets it to `[ ]` (from `[Y]`/`[A]`/`[W]` too); the rest of the line is kept.
 
 ```
 - [ ] pay rent 2026-10-01 Thu 09:00 ++1m        # → 2026-11-01 Sun 09:00
@@ -432,7 +434,7 @@ and keeps it `[ ]`; the rest of the line is kept.
 
 | repeater | new date |
 |----------|----------|
-| `++Nu` | **anchored**: the first of old date + N, 2N, 3N... units that is after now. Missed cycles don't pile up, and "rent on the 1st" stays on the 1st however late you tick it |
+| `++Nu` | **anchored**: the first of old date + N, 2N, 3N... units that is after `max(now, old)` (so `++` steps at least once even when the stamp is already in the future). Missed cycles don't pile up, and "rent on the 1st" stays on the 1st however late you tick it |
 | `.+Nu` | **floating**: today + N units, at the stamp's time. "Water the plants about 2 weeks after I last did" |
 
 Until you mark it done, it reminds you again at each of its times: the
@@ -495,7 +497,10 @@ is `++0d` (it would never move), so those lines are just marked done.
 | `td stamp [--restamp] [--col N]` | stdin: a line. Add a stamp, or move its date to today keeping the time; `--restamp`, or `--col N` on the stamp, only fixes the weekday |
 | `td shift +N\|-N [--col N]` | stdin: a line. Move its stamp by the part under column N (the day without `--col`); on a time-log line, its date, start or end time, in `tl`'s format, duration redone; on the week summary view, the week. With `--col`, save the part's new column to `~/.cache/td/stamp-col` |
 | `td inbox` | print the configured inbox path for Helix |
-| `td new [--state S]` | print `- [S] ` (`space , q` inserts it) |
+| `td new [--state S] [- [--above]]` | print `- [S] ` (`space , q` inserts it); with `-`, insert around stdin's first or last line and reuse an empty bullet |
+| `td save-server [PID]` | LSP server (`td-save` in `languages.toml`) that applies pending/undone `P`/`ret` moves, ticks reminders, and refreshes `agenda.md` after `:w` |
+| `td editor-move promote\|day PID` | stage or immediately apply a `P` or `Enter` move for Helix editor `PID` |
+| `td move-result PID [PATH \| --message]` | print the post-move target path (or error message) for `space , P` / `Enter` |
 | `td rename --from SOURCE:LINE NAME` | rename the task on an agenda row, or the task whose file SOURCE is: a file task's file and heading, or a bullet's todo.md text and its file (`space , N`). Prints the path for `:move`: the agenda's own, or the renamed file's, which the key's buffer then follows |
 | `td rename --focus --from SOURCE:LINE` | the line `space , N` goes to first (`:goto`): `1` in a task file (its heading), else LINE |
 | `td file NAME` | create the file task `~/tasks/<slug>.md` headed `# [ ] NAME` (an existing file is left alone) and print the path to open (`space , n`) |
@@ -508,9 +513,9 @@ is `++0d` (it would never move), so those lines are just marked done.
 
 Under `~/.cache/td/`. The task files are the source of truth; these only
 remember what `td` has seen. Reminders are keyed by (file, time, line text
-without its checkbox or stamp), tasks by (file, text without its stamp).
+without its checkbox, link, marker, stamps, repeater, or `#tag` tokens), tasks by (file, text without its link, marker, stamps, repeater, or `#tag` tokens).
 
-None of them grows for ever. The first tick of each day drops the
+None of the shared caches grow for ever (per-PID `move-*` files from editor sessions are not pruned automatically). The first tick of each day drops the
 `scheduled` and `stamped-now` rows more than 7 days past, and the `fired`
 ones too once their reminder has left the open tasks (its date moved, or
 the task is done or deleted); until then the agenda can list it under
@@ -531,10 +536,13 @@ each time.
 | `changed` | when each bullet's line last changed (`space , A`'s order) |
 | `agenda.md` | the agenda, read-only |
 | `agenda-args` | the `td list` options the agenda was built with, reused when a change rebuilds it |
+| `agenda.lock` | `flock` lock held while rendering `agenda.md` |
+| `file-links` | aliases keeping pre-tag dedicated filenames linked after tag edits |
 | `stamp-col` | the cursor column for `space , s`, `+` and `-` |
 | `open` | the target for `space , p` and the standalone `td jump`, `td promote`, and `td day` commands |
 | `cut`, `day` | the selected bullet for the standalone `--cut` filters |
 | `move-*` | per-editor state for pending moves and undoing saved moves |
+| `move.lock` | `flock` lock held during `P` / `Enter` moves |
 | `td-alarm.jar` | the alarm helper `td install` builds from `bin/TdAlarm.java` |
 | `alarm.log` | failures to arm the alarm: `when  could not arm TIME: why` |
 | `tick.lock` | held while a tick runs |
@@ -547,7 +555,7 @@ each time.
 | `TD_FILE` | `$TL_DIR/todo.md` | the inbox |
 | `TD_LEAD_MIN` | `0` | fire this many minutes before the stamped time |
 | `TL_NOW` | (unset) | fake clock, `YYYY-MM-DD HH:MM`, for tests |
-| `TD_DRY_RUN` | (unset) | `1` prints `would fire: …` and `would arm: …` instead of notifying and arming |
+| `TD_DRY_RUN` | (unset) | `1` prints `would fire: …` and `would arm: …` instead of notifying and arming (still updates `fired`, `scheduled`, and `last-tick`, so use a temporary `HOME` when testing) |
 | `TD_TERMUX` | detected | `1` on Termux (its Python lives under `com.termux`), else `0`. Reminders (`tick`, `install`, `uninstall`, `fire`) need it; elsewhere they refuse and only the reminders are off |
 
 ## Failure modes

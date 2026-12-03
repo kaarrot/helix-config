@@ -9,6 +9,8 @@ whose notification arrived on time with the screen off (+115 ms after ~45
 min idle). Built with the two bugs below fixed and reminders gated behind
 `TD_TERMUX`.
 
+> **Update (2026-11+):** The `td-save` LSP in `../languages.toml` later added save-triggered ticks and agenda refreshes on `:w` without modifying Helix. `td install` no longer cancels job 7421. The sections below remain as the historical plan from 2026-10-14.
+
 ## The idea
 
 The alarm carries no reminder data: it only wakes `td tick` at the right
