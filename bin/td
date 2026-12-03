@@ -1133,13 +1133,26 @@ def cmd_open_reminder(args):
     line = notification_line(path, original_line, args[2], lines)
     # termux-open sends the file through Android's share/import UI. Call
     # Termux's own service as its uid instead, like the reminder alarm does.
+    # Launch through $PREFIX/bin/login so the new tab gets LD_PRELOAD
+    # (termux-exec for #!/usr/bin/env python3) and bash -l (~/.bashrc env);
+    # exec "$1" "$2" avoids shell injection and closes the tab when hx exits.
     # --esa requires comma escaping even when arguments are passed directly.
+    hx = Path.home() / "bin" / "hx"
+    prefix = Path(os.environ.get("PREFIX", "/data/data/com.termux/files/usr"))
+    login = prefix / "bin" / "login"
+    if login.is_file():
+        exec_uri = login.as_uri()
+        exec_args = ["-c", 'exec "$1" "$2"', "--", str(hx), f"{path}:{line}"]
+    else:
+        exec_uri = hx.as_uri()
+        exec_args = [f"{path}:{line}"]
     command = [
         "am", "startservice", "--user", str(os.getuid() // 100000),
         "-n", "com.termux/com.termux.app.TermuxService",
         "-a", "com.termux.service_execute",
-        "-d", (Path.home() / "bin" / "hx").as_uri(),
-        "--esa", "com.termux.execute.arguments", f"{path}:{line}".replace(",", "\\,"),
+        "-d", exec_uri,
+        "--esa", "com.termux.execute.arguments",
+        ",".join(a.replace(",", "\\,") for a in exec_args),
         "--es", "com.termux.execute.cwd", str(path.parent),
         "--es", "com.termux.execute.session_action", "0",
     ]
@@ -6840,7 +6853,8 @@ def run_tests(verbose=False):
 
         def tap_location(self, action, env):
             args = self.tap_args(action, env)
-            return args[args.index("com.termux.execute.arguments") + 1].replace("\\,", ",")
+            raw = args[args.index("com.termux.execute.arguments") + 1]
+            return re.split(r"(?<!\\),", raw)[-1].replace("\\,", ",")
 
         def test_fire_by_file(self):
             p = self.put_dedicated("ping.md", "# ping\n2026-10-10 09:00\n")
@@ -6861,10 +6875,37 @@ def run_tests(verbose=False):
                                          str(os.getuid() // 100000), "-n"])
             self.assertEqual(opened[4], "com.termux/com.termux.app.TermuxService")
             self.assertEqual(opened[opened.index("-a") + 1], "com.termux.service_execute")
-            self.assertEqual(opened[opened.index("-d") + 1], (self.home / "bin/hx").as_uri())
             arg = opened[opened.index("com.termux.execute.arguments") + 1]
-            self.assertEqual(re.split(r"(?<!\\),", arg), [f"{p}:7".replace(",", "\\,")])
-            self.assertEqual(arg.replace("\\,", ","), f"{p}:7")
+            parts = [s.replace("\\,", ",") for s in re.split(r"(?<!\\),", arg)]
+            prefix = Path(os.environ.get("PREFIX", "/data/data/com.termux/files/usr"))
+            login = prefix / "bin" / "login"
+            hx = self.home / "bin/hx"
+            if login.is_file():
+                self.assertEqual(opened[opened.index("-d") + 1], login.as_uri())
+                self.assertEqual(parts, ["-c", 'exec "$1" "$2"', "--", str(hx), f"{p}:7"])
+                hx_out = self.home / "hx-env.json"
+                hx.write_text(
+                    f"#!{sys.executable}\nimport json, os, sys\n"
+                    f"with open({str(hx_out)!r}, 'w') as f:\n"
+                    "    json.dump({'ld_preload': os.environ.get('LD_PRELOAD'), 'argv': sys.argv[1:]}, f)\n"
+                )
+                hx.chmod(0o755)
+                clean_env = {
+                    "HOME": str(self.home),
+                    "PREFIX": str(prefix),
+                    "PATH": str(login.parent),
+                    "TERM": "xterm-256color",
+                    "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+                }
+                sp.run([str(login), *parts], env=clean_env, cwd=p.parent, check=True)
+                data = json.loads(hx_out.read_text())
+                self.assertEqual(data["argv"], [f"{p}:7"])
+                if any((prefix / "lib" / lib).is_file()
+                       for lib in ("libtermux-exec-ld-preload.so", "libtermux-exec.so")):
+                    self.assertTrue(data["ld_preload"])
+            else:
+                self.assertEqual(opened[opened.index("-d") + 1], hx.as_uri())
+                self.assertEqual(parts, [f"{p}:7"])
             self.assertEqual(opened[opened.index("com.termux.execute.cwd") + 1], str(p.parent))
             self.assertEqual(opened[-3:], ["--es", "com.termux.execute.session_action", "0"])
             self.assertFalse((self.home / "injected").exists())
