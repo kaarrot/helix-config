@@ -53,7 +53,7 @@ ret = "@<C-j>x<C-u>"
 # Press 'jk' quickly to leave insert mode
 #"a" = { "a" = "normal_mode" }
 # "j" = { "k" = "normal_mode" }
-"h" = { "h" = "normal_mode" }
+"j" = { "j" = "normal_mode" }
 
 [keys.normal]
 C-4 = ":run-shell-command echo -n \"%(buffer_name)\" | xclip -selection clipboard"
