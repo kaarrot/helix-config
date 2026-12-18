@@ -10,9 +10,10 @@
 //   TdAlarm check               probe Android Binder signatures without side effects
 //
 // The alarm is the quiet kind (setExactAndAllowWhileIdle: no status-bar
-// icon). 15 s before it, a second alarm makes Termux take its wake lock, so
-// the phone stays awake while the tick posts the notification; the tick
-// releases it (`--alarm`).
+// icon). Only one alarm is armed at a time; a second lead alarm 15 s earlier
+// would hit Android Doze's 9-minute per-app allow-while-idle throttle and
+// defer the real tick. Instead, `td tick --alarm` takes Termux's wake lock on
+// entry and releases it when done.
 
 import android.app.PendingIntent;
 import android.content.Intent;
@@ -34,9 +35,9 @@ public class TdAlarm {
     // AlarmManager.RTC_WAKEUP, and the hidden flag setExactAndAllowWhileIdle()
     // passes.
     static final int RTC_WAKEUP = 0, ALLOW_WHILE_IDLE = 1 << 2;
-    // Fixed request codes, so setting again replaces.
+    // Fixed request codes, so setting again replaces. REQ_WAKE is kept only to
+    // cancel alarms armed by older versions.
     static final int REQ_FIRE = 7421, REQ_WAKE = 7422;
-    static final long WAKE_LEAD_MS = 15000;
 
     public static void main(String[] args) throws Exception {
         try {
@@ -60,30 +61,27 @@ public class TdAlarm {
     }
 
     static void set(String shim, long at) throws Exception {
-        boolean lock = at - WAKE_LEAD_MS > System.currentTimeMillis();
-        schedule(at, sender(REQ_FIRE, tickIntent(shim, lock), UPDATE_CURRENT));
-        PendingIntent wake = sender(REQ_WAKE, wakeIntent(), UPDATE_CURRENT);
-        if (lock) {
-            schedule(at - WAKE_LEAD_MS, wake);
-        } else {
+        schedule(at, sender(REQ_FIRE, tickIntent(shim), UPDATE_CURRENT));
+        cancelWake();
+    }
+
+    static void cancel(String shim) throws Exception {
+        PendingIntent fire = sender(REQ_FIRE, tickIntent(shim), NO_CREATE);
+        if (fire != null) {
+            call(alarms(), "remove", fire, null);
+        }
+        cancelWake();
+    }
+
+    static void cancelWake() throws Exception {
+        PendingIntent wake = sender(REQ_WAKE, wakeIntent(), NO_CREATE);
+        if (wake != null) {
             call(alarms(), "remove", wake, null);
         }
     }
 
-    static void cancel(String shim) throws Exception {
-        PendingIntent[] ops = {
-            sender(REQ_FIRE, tickIntent(shim, false), NO_CREATE),
-            sender(REQ_WAKE, wakeIntent(), NO_CREATE),
-        };
-        for (PendingIntent op : ops) {
-            if (op != null) {
-                call(alarms(), "remove", op, null);
-            }
-        }
-    }
-
     static void check() throws Exception {
-        sender(0, tickIntent("/td-check", false), NO_CREATE);
+        sender(0, tickIntent("/td-check"), NO_CREATE);
         Object alarm = alarms();
         find(alarm, "set", 11);
         find(alarm, "remove", 2);
@@ -97,17 +95,16 @@ public class TdAlarm {
 
     // TermuxService runs the shim in the background, as Termux:API's job
     // scheduler does.
-    static Intent tickIntent(String shim, boolean lock) {
+    static Intent tickIntent(String shim) {
         Intent i = new Intent("com.termux.service_execute",
                 Uri.parse("file://" + shim));
         i.setClassName(PKG, SERVICE);
         i.putExtra("com.termux.execute.background", true);
-        i.putExtra("com.termux.execute.arguments",
-                lock ? new String[] {"--alarm"} : new String[0]);
+        i.putExtra("com.termux.execute.arguments", new String[] {"--alarm"});
         return i;
     }
 
-    // What termux-wake-lock sends.
+    // Legacy wake-lock intent; kept only so cancelWake() can disarm older alarms.
     static Intent wakeIntent() {
         return new Intent("com.termux.service_wake_lock")
                 .setClassName(PKG, SERVICE);

@@ -1303,15 +1303,29 @@ def _nudge_later(path):
 
 # ---------------------------------------------------------------- commands
 
+def _wake_lock(acquire):
+    """Take or release Termux's wake lock (used during --alarm ticks)."""
+    cmd = "termux-wake-lock" if acquire else "termux-wake-unlock"
+    try:
+        subprocess.run([cmd], check=False,
+                       stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
 def cmd_tick(args=()):
     """Fire scheduled items (see _tick), then arm the alarm for the next.
 
-    A tick runs from that alarm (`--alarm`: then it releases the wake lock
-    the alarm took), and in the background after `td list` and the
-    commands that change tasks (`--later`: it waits 2 s, so
+    A tick runs from that alarm (`--alarm`: takes Termux's wake lock while
+    running and releases it on exit), and in the background after `td list`
+    and the commands that change tasks (`--later`: it waits 2 s, so
     a key's trailing :update has saved the buffer). Ticks take a lock, so
     two at once never fire a reminder twice."""
     _need_termux("tick")
+    wake = "--alarm" in args and os.environ.get("TD_DRY_RUN") != "1"
+    if wake:
+        _wake_lock(True)
     try:
         if "--later" in args:
             time.sleep(2)
@@ -1320,10 +1334,8 @@ def cmd_tick(args=()):
             fcntl.flock(lock, fcntl.LOCK_EX)
             err = _tick()
     finally:
-        if "--alarm" in args and os.environ.get("TD_DRY_RUN") != "1":
-            subprocess.run(["termux-wake-unlock"], check=False,
-                           stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL)
+        if wake:
+            _wake_lock(False)
     if err:
         print(f"td tick: could not arm the alarm: {err}", file=sys.stderr)
         return 1
@@ -6949,6 +6961,49 @@ def run_tests(verbose=False):
             with mock.patch.dict(globals(), CACHE=self.cache, ALARM_JAR=jar):
                 self.assertIsNone(build_alarm())
                 self.assertIsNone(_run_alarm("check"))
+
+        def test_alarm_tick_takes_and_releases_wake_lock(self):
+            events = []
+
+            def fake_run(cmd, **kwargs):
+                events.append(cmd[0])
+                return sp.CompletedProcess(cmd, 0)
+
+            def fake_tick():
+                events.append("tick")
+                return None
+
+            with mock.patch.dict(globals(), CACHE=self.cache,
+                                 TICK_LOCK=self.cache / "tick.lock", TERMUX=True), \
+                    mock.patch.dict(os.environ, {"TD_DRY_RUN": "0"}), \
+                    mock.patch.object(subprocess, "run", side_effect=fake_run), \
+                    mock.patch.dict(globals(), _tick=fake_tick):
+                self.assertEqual(cmd_tick(["--alarm"]), 0)
+            self.assertEqual(events, ["termux-wake-lock", "tick", "termux-wake-unlock"])
+
+            # Still releases wake lock if _tick raises, and skips wake lock in dry run.
+            events.clear()
+            def failing_tick():
+                events.append("tick")
+                raise RuntimeError("boom")
+
+            with mock.patch.dict(globals(), CACHE=self.cache,
+                                 TICK_LOCK=self.cache / "tick.lock", TERMUX=True), \
+                    mock.patch.dict(os.environ, {"TD_DRY_RUN": "0"}), \
+                    mock.patch.object(subprocess, "run", side_effect=fake_run), \
+                    mock.patch.dict(globals(), _tick=failing_tick):
+                with self.assertRaises(RuntimeError):
+                    cmd_tick(["--alarm"])
+            self.assertEqual(events, ["termux-wake-lock", "tick", "termux-wake-unlock"])
+
+            events.clear()
+            with mock.patch.dict(globals(), CACHE=self.cache,
+                                 TICK_LOCK=self.cache / "tick.lock", TERMUX=True), \
+                    mock.patch.dict(os.environ, {"TD_DRY_RUN": "1"}), \
+                    mock.patch.object(subprocess, "run", side_effect=fake_run), \
+                    mock.patch.dict(globals(), _tick=fake_tick):
+                self.assertEqual(cmd_tick(["--alarm"]), 0)
+            self.assertEqual(events, ["tick"])
 
     class Fire(Case):
         def tap_tools(self):

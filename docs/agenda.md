@@ -249,10 +249,11 @@ command runs, and it asks Android's alarm service for a
 allowed while the phone sleeps, and with no status-bar icon. Termux targets
 an old Android version (SDK 28), so Android 12 asks for no exact-alarm
 permission. When the alarm goes off, Termux runs the shim in the background
-with `--alarm`. 15 s before that, a second alarm makes Termux take its wake
-lock, so the phone can't fall asleep while the tick posts the notification.
-The tick then releases it with `termux-wake-unlock`, which also releases a
-wake lock you took yourself.
+with `--alarm`. The tick takes Termux's wake lock with `termux-wake-lock`
+while it posts the notification and arms the next alarm, then releases it with
+`termux-wake-unlock` (which also releases a wake lock you took yourself). Only
+one `setExactAndAllowWhileIdle` alarm is armed at a time so Android Doze's
+9-minute per-app alarm throttle cannot defer the tick.
 
 Helix's `td-save` language server runs a tick after a successful write to
 the inbox or a Markdown task file, and reports arming failures in Helix via
@@ -487,7 +488,7 @@ is `++0d` (it would never move), so those lines are just marked done.
 |---------|------|
 | `td install` | build the alarm helper, write the `td-tick` shim, arm the next reminder |
 | `td uninstall` | cancel the alarm, remove the shim |
-| `td tick` | scan, record future times, fire due ones, arm the alarm for the next one; `--alarm` (from the alarm) also releases the wake lock |
+| `td tick` | scan, record future times, fire due ones, arm the alarm for the next one; `--alarm` (from the alarm) takes and releases Termux's wake lock |
 | `td list [--state todo\|today\|active\|waiting\|done\|all] [--sort added\|modified] [--tag TAG] [--by-tag]` | write the agenda to `~/.cache/td/agenda.md` and stdout, and the options to `~/.cache/td/agenda-args` |
 | `td promote [--from PATH:LINE]` | stdin: a line. Create or reuse the bullet's task file (not from the agenda; a task named `todo`, whose file would be the inbox or the file it is in, stays as it is), print its path and keep the bullet in `~/.cache/td/cut` for the standalone cut filter |
 | `td promote --cut - [--file PATH]` | Standalone filter on the whole buffer. In todo.md, append the lines below the kept bullet to its task file with their shared indent removed. Stop at the next checkbox at the same or shallower indent or the end of todo.md. For other files, return stdin unchanged |
