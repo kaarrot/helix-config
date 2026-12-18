@@ -92,11 +92,13 @@ q = ["save_selection", "goto_file_start", "extend_to_line_bounds", ":pipe-to pyt
 
 # ryk TTS: pipe the selection to the warm daemon (`ryk --send`), not one-shot
 # `ryk`. One-shot blocks Helix until playback ends. --send returns once queued
-# and auto-starts the daemon; --serve owns pacat. Helix only runs the ryk binary:
-# pause / rewind / cancel live in ryk-ctl (ryk-skills), not bound here.
+# and auto-starts the daemon; --serve owns pacat.
 # :pipe-to drops the output, so nothing lands in the buffer (`::` would write the
 # command line and its output into it).
+# `K` cancels playback via ryk-ctl (ryk-skills) while keeping the daemon warm.
+# Both are mirrored under [keys.select.space."."].
 k = ":pipe-to ryk --send"
+K = ":echo %sh{ryk-ctl cancel 2>&1 || true}"
 
 # tl/td keys live under `space ,` (`space .` holds the AI tools).
 # See docs/keys.md for the commands each key runs. Paths after '; exit #' are shell data.
@@ -192,3 +194,8 @@ w = ["extend_to_line_bounds", ":pipe ~/.config/helix/bin/td toggle W --row %{cur
 x = ["extend_to_line_bounds", ":pipe ~/.config/helix/bin/td toggle x --row %{cursor_line} --from \"${BASH_EXECUTION_STRING#*'; exit #' }\"; exit # %{buffer_name}", ":earlier %sh{p=\"${BASH_EXECUTION_STRING#*'; exit #' }\"; case \"$p\" in '~/'*) p=\"$HOME/${p#'~/'}\";; esac; [ \"$p\" -ef ~/.cache/td/agenda.md ] && echo 1 || echo 0; exit # %{buffer_name}}", ":update"]
 # Back to todo [ ]
 space = ["extend_to_line_bounds", ":pipe ~/.config/helix/bin/td toggle todo --row %{cursor_line} --from \"${BASH_EXECUTION_STRING#*'; exit #' }\"; exit # %{buffer_name}", ":earlier %sh{p=\"${BASH_EXECUTION_STRING#*'; exit #' }\"; case \"$p\" in '~/'*) p=\"$HOME/${p#'~/'}\";; esac; [ \"$p\" -ef ~/.cache/td/agenda.md ] && echo 1 || echo 0; exit # %{buffer_name}}", ":update"]
+
+[keys.select.space."."]
+# Mirror ryk TTS bindings so selection can be spoken or cancelled without leaving select mode.
+k = ":pipe-to ryk --send"
+K = ":echo %sh{ryk-ctl cancel 2>&1 || true}"
