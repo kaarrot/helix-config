@@ -1633,19 +1633,22 @@ def _linked_slug(text, lookup=None):
     return dedicated_path(text, lookup).stem.lower()
 
 
+SUBTASK_LOC_TAIL = re.compile(r"  (?P<path>\S+\.md):(?P<line>\d+):(?P<col>\d+)\s*$")
+
+
 def _subtasks(path):
     """The open subtasks in a task's own file: its bullets at any indent that are [ ], [Y], [A]
     or [W] and say something, but not a running tl entry (`- [ ] 2026-10-13 13:00 -`).
-    -> [(indent, state, text)]."""
+    -> [(indent, state, text, line, col)] with 1-based line and col on text."""
     try:
         lines = path.read_bytes().decode("utf-8", "surrogateescape").splitlines()
     except OSError:
         return []
     out = []
-    for raw in lines:
+    for i, raw in enumerate(lines, 1):
         m = TASK.match(raw)
         if m and m["text"] and canon(m["state"]) in VISIBLE and not TL_ENTRY.match(raw):
-            out.append((m["indent"], canon(m["state"]), m["text"]))
+            out.append((m["indent"], canon(m["state"]), m["text"], i, len(m["indent"]) + 7))
     return out
 
 
@@ -1653,6 +1656,45 @@ def _subtask_row(indent, state, text):
     """A subtask's agenda row, under its task's row: indented, as no other row is (the task's
     row tells which file it is in, see _subtask_at)."""
     return f"  {indent}- [{state}] {text}"
+
+
+def _active_subtask_row(parent_label, state, text, path, line, col):
+    """An unindented row for an active subtask listed under # ACTIVE."""
+    return f"- [{state}] {parent_label}: {text}  {tilde(path)}:{line}:{col}"
+
+
+def _subtask_loc_target(raw):
+    """For an unindented active-subtask row (`- [S] parent: text  path:line:col`),
+    find the subtask in its file -> (path, line, col), col on its text, or None."""
+    m = TASK.match(raw)
+    if not m or m["indent"]:
+        return None
+    tail = SUBTASK_LOC_TAIL.search(raw)
+    if not tail:
+        return None
+    path = Path(tail["path"]).expanduser()
+    if not path.is_file():
+        return None
+    head = raw[m.start("text"):tail.start()].rstrip()
+    candidates = [head]
+    pos = head.find(": ")
+    while pos != -1:
+        candidates.append(head[pos + 2:])
+        pos = head.find(": ", pos + 2)
+    try:
+        lines = path.read_bytes().decode("utf-8", "surrogateescape").splitlines()
+    except OSError:
+        return None
+    lineno = int(tail["line"])
+    if 1 <= lineno <= len(lines):
+        fm = TASK.match(lines[lineno - 1])
+        if fm and canon(fm["state"]) == canon(m["state"]) and fm["text"] in candidates:
+            return path, lineno, len(fm["indent"]) + 7
+    for i, line in enumerate(lines, 1):
+        fm = TASK.match(line)
+        if fm and canon(fm["state"]) == canon(m["state"]) and fm["text"] in candidates:
+            return path, i, len(fm["indent"]) + 7
+    return None
 
 
 def _parent_row(raw, row=None):
@@ -1820,24 +1862,53 @@ def build_list(args):
         kept = [b for b in bullets if STATE_NAMES[b.state] == state]
     if tag:
         kept = [b for b in kept if tag in task_tags_map[id(b)]]
-    if sort == "modified":
-        kept.sort(key=lambda b: _modified_iso(b, changed, lookup), reverse=True)
-    else:
-        kept.sort(key=lambda b: added.get(b.hash, "0"), reverse=True)
+    sort_key = ((lambda b: _modified_iso(b, changed, lookup)) if sort == "modified"
+                else (lambda b: added.get(b.hash, "0")))
+    kept.sort(key=sort_key, reverse=True)
 
     def row(b, hide_tag=None):
         if not _same_file(b.path, inbox):
             return _row(b, True, hide_tag)  # a file task
         return _row(b, _linked_slug(b.text, lookup) in existing, hide_tag)
 
+    def own_file(b):
+        if _same_file(b.path, inbox):
+            return dedicated_path(b.text, lookup) if _linked_slug(b.text, lookup) in existing else None
+        return b.path  # a file task is its own file
+
     def rows(b):
         """b's row, then, if it is open, the open subtasks in its own file."""
-        if _same_file(b.path, inbox):
-            own = dedicated_path(b.text, lookup) if _linked_slug(b.text, lookup) in existing else None
-        else:
-            own = b.path  # a file task is its own file
+        own = own_file(b)
         subs = _subtasks(own) if own and b.state in VISIBLE else []
-        return [row(b)] + [_subtask_row(*s) for s in subs]
+        return [row(b)] + [_subtask_row(*s[:3]) for s in subs]
+
+    def active_subtask_rows():
+        """Unindented rows for [A] subtasks from open parent tasks, for # ACTIVE."""
+        source = (kept if state == "all"
+                  else sorted((b for b in bullets
+                               if b.state in VISIBLE
+                               and (not tag or tag in task_tags_map[id(b)])),
+                              key=sort_key, reverse=True))
+        out_rows = []
+        seen = set()
+        for b in source:
+            if b.state not in VISIBLE:
+                continue
+            own = own_file(b)
+            if not own:
+                continue
+            try:
+                key = own.resolve()
+            except OSError:
+                key = own
+            if key in seen:
+                continue
+            seen.add(key)
+            label = _identity_text(b.text) or own.stem
+            for _, sstate, stext, sline, scol in _subtasks(own):
+                if sstate == "A":
+                    out_rows.append(_active_subtask_row(label, sstate, stext, own, sline, scol))
+        return out_rows
 
     out = [LEGEND, ""]
     alarm_err = _read_alarm_error()
@@ -1865,7 +1936,10 @@ def build_list(args):
             groups[STATE_NAMES[b.state]].append(b)
         sections = []
         for name in group_names:
-            sections.append((name.upper(), [r for b in groups[name] for r in rows(b)]))
+            section = [r for b in groups[name] for r in rows(b)]
+            if name == "active":
+                section.extend(active_subtask_rows())
+            sections.append((name.upper(), section))
             if name == "today":
                 fired = _fired_reminders(now(), lookup)
                 if tag:
@@ -1884,6 +1958,8 @@ def build_list(args):
         out.append("")
         for b in kept:
             out.extend(rows(b))
+        if state == "active":
+            out.extend(active_subtask_rows())
         out.append("")
 
     orphans = sorted((existing[k] for k in existing.keys() - bullet_slugs
@@ -2156,7 +2232,7 @@ def _agenda_task(raw, row=None):
     a subtask row (indented) too: it is a line in its task's file, not a task of its own."""
     raw = _source_agenda_row(raw, row)
     bm = TASK.match(raw)
-    if bm and bm["indent"]:
+    if bm and (bm["indent"] or SUBTASK_LOC_TAIL.search(raw)):
         return None
     path = _row_file(raw)
     if path:
@@ -2645,9 +2721,13 @@ def _goto(source, lineno, raw, want_file):
                 return f"{LIST_PATH}:1"
         raw = _source_agenda_row(raw, lineno)
     bm = TASK.match(raw)
-    if bm and bm["indent"] and _same_file(source, LIST_PATH):
-        found = _subtask_at(raw, lineno)
-        return f"{found[0]}:{found[1]}:{found[2]}" if found else here
+    if bm and _same_file(source, LIST_PATH):
+        if bm["indent"]:
+            found = _subtask_at(raw, lineno)
+            return f"{found[0]}:{found[1]}:{found[2]}" if found else here
+        if SUBTASK_LOC_TAIL.search(raw):
+            found = _subtask_loc_target(raw)
+            return f"{found[0]}:{found[1]}:{found[2]}" if found else here
     own = _row_file(raw) if _same_file(source, LIST_PATH) else None
     if own:
         return str(own)  # a file-task or orphan row: the file
@@ -3325,8 +3405,8 @@ def _toggle_agenda_row(raw, state, row=None):
     row): nothing but the rebuild."""
     raw = _source_agenda_row(raw, row)
     bm = TASK.match(raw)
-    if bm and bm["indent"]:
-        found = _subtask_at(raw, row)
+    if bm and (bm["indent"] or SUBTASK_LOC_TAIL.search(raw)):
+        found = _subtask_at(raw, row) if bm["indent"] else _subtask_loc_target(raw)
         if found:
             cmd_toggle([state, "--from", str(found[0]), "--line", str(found[1])])
     elif bm:
@@ -4032,6 +4112,31 @@ def run_tests(verbose=False):
             # A done task's open subtasks stay out of space , D.
             self.put_inbox("- [x] dom\n")
             self.assertNotIn("fugi", self.td("list", "--state", "done"))
+
+        def test_active_subtasks_listed_under_active(self):
+            self.put_inbox("- [ ] dom #home\n- [x] closed\n")
+            dom = self.put_dedicated("dom.md", "# [ ] dom\n\n- [ ] regular\n- [A] harry poter read\n"
+                                     "- [a] notes: second\n")
+            self.put_dedicated("closed.md", "# [x] closed\n\n- [A] hidden\n")
+            passport = self.put_dedicated("passport.md", "# [W] renew passport\n\n- [A] book slot\n")
+            out = self.td("list")
+            active = out.split("# ACTIVE\n\n", 1)[1].split("\n\n", 1)[0]
+            self.assertIn("- [A] dom: harry poter read  ~/tasks/dom.md:4:7", active)
+            self.assertIn("- [A] dom: notes: second  ~/tasks/dom.md:5:7", active)
+            self.assertIn("- [A] renew passport: book slot  ~/tasks/passport.md:3:7", active)
+            self.assertNotIn("regular", active)
+            self.assertNotIn("hidden", active)
+            # Also included in --state active and --tag views.
+            only_active = self.td("list", "--state", "active")
+            self.assertIn("- [A] dom: harry poter read  ~/tasks/dom.md:4:7", only_active)
+            self.assertIn("- [A] renew passport: book slot  ~/tasks/passport.md:3:7", only_active)
+            tagged = self.td("list", "--tag", "home")
+            tagged_active = tagged.split("# ACTIVE\n\n", 1)[1].split("\n\n", 1)[0]
+            self.assertIn("- [A] dom: harry poter read  ~/tasks/dom.md:4:7", tagged_active)
+            self.assertNotIn("book slot", tagged_active)
+            # Closed parent stays excluded from # ACTIVE even if its subtask is [A].
+            self.put_inbox("- [x] dom\n")
+            self.assertNotIn("harry poter read", self.td("list", "--state", "active"))
 
         def test_done_view(self):
             # space , D: done bullets and file tasks, most recently changed
@@ -5856,6 +5961,26 @@ def run_tests(verbose=False):
             self.assertEqual(self.go("jump", agenda, want["- [ ] dom (*)"]), f"{dom}:3:7")
             self.assertEqual(self.go("jump", agenda, want["- [ ] car (*)"]), f"{car}:4:7")
 
+        def test_jump_from_active_subtask_row(self):
+            self.put_inbox("- [ ] dom\n")
+            d = self.put_dedicated("dom.md", "# [ ] dom\n\n- [A] harry poter read\n- [A] plan: step 1\n")
+            self.td("list")
+            agenda = self.cache / "agenda.md"
+            lines = agenda.read_text().splitlines()
+            lineno = next(i for i, line in enumerate(lines, 1)
+                          if line.startswith("- [A] dom: harry poter read  "))
+            self.assertEqual(self.go("jump", agenda, lineno), f"{d}:3:7")
+            # File edited above the subtask: line is found again.
+            self.put_dedicated("dom.md", "# [ ] dom\n\nintro\n\n- [A] harry poter read\n- [A] plan: step 1\n")
+            self.assertEqual(self.go("jump", agenda, lineno), f"{d}:5:7")
+            # Subtask text containing ": " also resolves.
+            lineno2 = next(i for i, line in enumerate(lines, 1)
+                           if line.startswith("- [A] dom: plan: step 1  "))
+            self.assertEqual(self.go("jump", agenda, lineno2), f"{d}:6:7")
+            # Gone from dom.md: p stays.
+            self.put_dedicated("dom.md", "# [ ] dom\n")
+            self.assertEqual(self.go("jump", agenda, lineno), f"{agenda}:{lineno}")
+
         def test_jump_from_orphan_row(self):
             self.put_inbox("- [ ] alpha\n")
             orphan = self.put_dedicated("costco-run.md", "# Costco run!\n")
@@ -6273,6 +6398,23 @@ def run_tests(verbose=False):
             self.td("toggle", "x", "--from", str(agenda), "--row", str(row), stdin="  - [ ] call\n")
             self.assertEqual(car.read_text(), "# [ ] car\n\n- [x] call\n")
             self.assertEqual(dom.read_text(), "# [ ] dom\n\n- [ ] call\n")
+
+        def test_active_subtask_row_in_active_toggles_and_refuses_rename(self):
+            p = self.put_inbox("- [ ] dom\n")
+            d = self.put_dedicated("dom.md", "# [ ] dom\n\n- [A] harry poter read\n")
+            self.td("list")
+            agenda = self.cache / "agenda.md"
+            lines = agenda.read_text().splitlines()
+            row = next(i for i, line in enumerate(lines, 1)
+                       if line.startswith("- [A] dom: harry poter read  "))
+            r = self.td_run("rename", "--from", f"{agenda}:{row}", "other")
+            self.assertEqual(r.returncode, 1)
+            self.assertEqual(d.read_text(), "# [ ] dom\n\n- [A] harry poter read\n")
+            self.assertEqual(p.read_text(), "- [ ] dom\n")
+            self.td("toggle", "x", "--from", str(agenda), "--row", str(row),
+                    stdin=lines[row - 1] + "\n")
+            self.assertEqual(d.read_text(), "# [ ] dom\n\n- [x] harry poter read\n")
+            self.assertNotIn("harry poter read", agenda.read_text())
 
         def test_file_task_row_sets_its_heading(self):
             self.put_inbox("- [ ] alpha\n")

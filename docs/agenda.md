@@ -368,6 +368,11 @@ test a fresh one with `td fire ~/tasks/todo.md`.
   file now, `p` stays and the keys only rebuild. The keys pass the cursor's
   line (`--row`), so the same subtask under two tasks is told apart.
   `space , N` refuses them: rename a subtask in its file.
+  Active (`[A]`) subtasks of open tasks are also listed unindented under
+  `# ACTIVE` as `- [A] <parent>: <text>  <path>:<line>:<col>` (in `space , a`,
+  `space , A`, `--tag`, and `--state active`), so they are visible without
+  unfolding. On those rows `space , p` jumps to the subtask's line, the
+  status keys and `space , x` change it there, and `space , N` refuses them.
 - Subtask rows start folded under their task's row, shown as `⋯ N lines`
   (N open subtasks): `za` on the task's row unfolds and folds them, `zR`
   unfolds all, `zM` folds all. `space , a` and `space , A` fold them all
